@@ -2,7 +2,7 @@
 
 ## Objetivo
 
-Sistema que processa métricas semanais de conteúdo do Instagram (formato realista de exportação do Meta Business Suite), calcula variação semana a semana, usa IA (Gemini) para gerar interpretação e recomendação em linguagem natural, monta um PDF com gráfico e envia automaticamente por email — sem intervenção manual além de soltar o arquivo numa pasta.
+Sistema que processa métricas semanais de conteúdo do Instagram (formato realista de exportação do Meta Business Suite), calcula variação semana a semana, usa IA (Groq, modelo Llama) para gerar interpretação e recomendação em linguagem natural, monta um PDF com gráfico e envia automaticamente por email — sem intervenção manual além de soltar o arquivo numa pasta.
 
 Público-alvo do relatório: gestor de pequeno negócio ou criador de conteúdo, sem jargão técnico de marketing.
 
@@ -14,7 +14,7 @@ Este projeto fecha uma lacuna de portfólio: os projetos anteriores automatizam 
 - Dado sintético, no formato realista de exportação do Meta Business Suite (seção Content/post-level) — não dado inventado livremente, e não conexão real via OAuth/API
 - Disparo por evento: sistema observa uma pasta e processa automaticamente quando um CSV novo é solto ali (sem agendamento por horário, sem clique manual)
 - Histórico em SQLite (posts individuais + resumos semanais), usado para calcular variação semana a semana
-- IA (Gemini) usada apenas para interpretação/julgamento (resumo, destaque, possível causa, recomendação) — nunca para cálculo, que é feito inteiramente em pandas antes de chamar a IA
+- IA (Groq/Llama) usada apenas para interpretação/julgamento (resumo, destaque, possível causa, recomendação) — nunca para cálculo, que é feito inteiramente em pandas antes de chamar a IA
 - Saída: PDF (gerado via xhtml2pdf a partir de template HTML/Jinja2) enviado por email com anexo (SMTP)
 - Primeira semana processada (sem histórico prévio): relatório apresenta só números absolutos, sem variação, sem causa inventada
 - **Sem frontend no MVP**: a única interface com o usuário final é o próprio PDF recebido por email. O PDF já cumpre o papel de interface para o público-alvo (gestor de pequeno negócio); um frontend dobraria o escopo (autenticação, hospedagem, estado) sem ganho para o objetivo do projeto. Evolução futura com frontend (ex: histórico de relatórios navegável) fica fora do MVP, não é tarefa pendente.
@@ -23,7 +23,7 @@ Este projeto fecha uma lacuna de portfólio: os projetos anteriores automatizam 
 
 - **Linguagem**: Python
 - **Processamento de dados**: pandas
-- **IA**: Gemini API via SDK `google-genai` (SDK unificado atual do Google), com structured output (`response_schema` via Pydantic + `response_mime_type="application/json"`, schema forçado, não apenas instrução textual). Modelo configurável via `GEMINI_MODEL` (`.env`, com valor padrão no código) — nomes de modelo Gemini mudam com frequência, por isso não é fixado aqui. Chave via `GEMINI_API_KEY` (`.env`).
+- **IA**: Groq API via SDK `groq`, modelo Llama 3.3 70B (`llama-3.3-70b-versatile` por padrão), em JSON mode (`response_format={"type": "json_object"}`) com as chaves do JSON descritas no prompt de sistema. A API **não força o schema**: a resposta é validada com Pydantic (`RespostaIA`) e, se vier fora do formato, levanta `RespostaIAInvalidaError` e entra no retry. Modelo configurável via `GROQ_MODEL` (`.env`, com valor padrão no código). Chave via `GROQ_API_KEY` (`.env`). Histórico: o desenho original usava Gemini (`google-genai`); o projeto passou a usar Groq. Por isso o arquivo `cliente_gemini.py`, o teste `test_cliente_gemini.py` e a spec `04_ia_gemini` mantêm o nome antigo, e `google-genai` ainda consta no `pyproject.toml` sem ser importado por nenhum código.
 - **Banco**: SQLite
 - **Geração de PDF**: xhtml2pdf + Jinja2 (template HTML/CSS) + matplotlib (gráfico embutido como imagem, **gráfico de linha com marcador por semana** — padrão de mercado para tendência ao longo do tempo) — xhtml2pdf escolhido no lugar de WeasyPrint por não depender de bibliotecas nativas GTK/Pango, que não funcionam out-of-the-box no Windows
 - **Envio de email**: smtplib + email.mime (anexo), especificamente Gmail (`smtp.gmail.com:465` via `smtplib.SMTP_SSL`), autenticando com `SMTP_USER` + `SMTP_PASSWORD` (senha de app, `.env`)
@@ -66,7 +66,7 @@ relatorio_conteudo/
 │   ├── ia/
 │   │   ├── __init__.py
 │   │   ├── prompt.py          # template do prompt
-│   │   └── cliente_gemini.py  # chamada à API com structured output
+│   │   └── cliente_gemini.py  # chamada à API Groq (JSON mode) + validação Pydantic
 │   ├── relatorio/
 │   │   ├── __init__.py
 │   │   ├── grafico.py         # gera imagem do gráfico (matplotlib)
@@ -85,7 +85,7 @@ relatorio_conteudo/
 │   ├── test_tendencia.py
 │   ├── test_repositorio.py
 │   ├── test_gerador_pdf.py
-│   ├── test_cliente_gemini.py   # mocka a chamada à API Gemini (payload enviado, parsing do retorno, retry/falha)
+│   ├── test_cliente_gemini.py   # mocka a chamada à API Groq (payload enviado, parsing do retorno, retry/falha)
 │   ├── test_email_sender.py     # mocka smtplib (anexo, destinatário)
 │   └── test_watcher.py          # testa a lógica de detecção de arquivo novo disparando o pipeline mockado
 └── banco/
@@ -129,7 +129,7 @@ O sistema deve lidar corretamente com campos vazios/não aplicáveis dependendo 
 
 ### Resiliência a falha não prevista
 
-Se qualquer etapa do pipeline lançar uma exceção não prevista pelos casos já tratados (CSV inválido, semana duplicada, falha de Gemini/SMTP), `watcher.py` captura essa exceção no nível do processamento do arquivo, loga o traceback completo em ERROR (nunca silenciosamente — sem `except Exception: pass`) e continua vigiando `dados/entrada/` normalmente. O arquivo problemático não é movido para `dados/processados/`, ficando disponível para investigação manual. Um erro isolado nunca derruba o processo do watcher.
+Se qualquer etapa do pipeline lançar uma exceção não prevista pelos casos já tratados (CSV inválido, semana duplicada, falha da IA (Groq)/SMTP), `watcher.py` captura essa exceção no nível do processamento do arquivo, loga o traceback completo em ERROR (nunca silenciosamente — sem `except Exception: pass`) e continua vigiando `dados/entrada/` normalmente. O arquivo problemático não é movido para `dados/processados/`, ficando disponível para investigação manual. Um erro isolado nunca derruba o processo do watcher.
 
 ### Tratamento de arquivo em escrita parcial
 
@@ -175,7 +175,7 @@ Antes de inserir, `repositorio.py` verifica se já existe um resumo para aquele 
 5. `calculo_metricas.py` calcula totais, médias, melhor/pior post da semana (por Reach), o post com maior taxa de engajamento, e taxa de engajamento por post e agregada da semana (pandas)
 6. `repositorio.buscar_resumo_anterior()` busca o resumo da semana anterior em `resumos_semanais` (leitura simples, fora de transação)
 7. `comparacao.py` calcula variação percentual de Reach total e de Engajamento total (ou identifica que é a primeira semana, sem histórico)
-8. Um payload pequeno (totais + variação, ou só totais se for a primeira semana) é montado e enviado para a IA via `cliente_gemini.py`, usando o prompt de `prompt.py` e o schema de structured output. Em caso de falha (timeout, rate limit, erro de API), tenta novamente com backoff exponencial (3 tentativas: 2s, 4s, 8s); se persistir, segue o pipeline com os campos de IA marcados como indisponíveis no relatório
+8. Um payload pequeno (totais + variação, ou só totais se for a primeira semana) é montado e enviado para a IA via `cliente_gemini.py`, usando o prompt de `prompt.py` e as chaves do JSON pedidas no prompt de sistema. Em caso de falha (timeout, rate limit, erro de API), tenta novamente com backoff exponencial (3 tentativas: 2s, 4s, 8s); se persistir, segue o pipeline com os campos de IA marcados como indisponíveis no relatório
 9. A IA retorna o JSON: `resumo_executivo`, `destaques`, `possivel_causa` (ou `null` na primeira semana), `recomendacao`
 10. **Transação única e breve** (só agora, depois da IA já ter respondido ou falhado definitivamente): `repositorio.inserir_posts()` insere os posts em `posts` e `repositorio.salvar_resumo_semanal()` salva o novo resumo em `resumos_semanais` (vira "anterior" na próxima rodada) — ver "Atomicidade" em "Esquema do banco"
 11. `grafico.py` gera a imagem da evolução do Reach total ao longo das semanas já salvas, usando `repositorio.listar_resumos_semanais()` (fora da transação de escrita)
@@ -239,7 +239,7 @@ Responda seguindo exatamente o schema fornecido.
 6. Possível causa (IA) — rotulada como "possível explicação", separada visualmente para não parecer fato absoluto. Omitida inteiramente quando `possivel_causa` for `null` (sempre o caso na primeira semana).
 7. Recomendação (IA) — destacada em caixa/negrito
 
-Se os campos da IA estiverem marcados como indisponíveis (falha persistente da Gemini), os blocos 2, 5, 6 e 7 exibem uma mensagem de indisponibilidade (ex: "Resumo indisponível nesta semana") no lugar do conteúdo da IA — os números-chave (bloco 3) e o gráfico (bloco 4) continuam normais, pois são calculados em Python, não pela IA.
+Se os campos da IA estiverem marcados como indisponíveis (falha persistente da IA (Groq)), os blocos 2, 5, 6 e 7 exibem uma mensagem de indisponibilidade (ex: "Resumo indisponível nesta semana") no lugar do conteúdo da IA — os números-chave (bloco 3) e o gráfico (bloco 4) continuam normais, pois são calculados em Python, não pela IA.
 
 ## Setup do ambiente
 
@@ -247,21 +247,21 @@ Decisões tomadas no setup inicial (antes de implementar a spec `01_persistencia
 
 - **Python 3.12** — escolhido sobre o 3.14 (instalado localmente) e sobre o 3.13 disponível via `uv`. Dependências que só entram em specs futuras (`matplotlib`, `xhtml2pdf`, em `05_relatorio_pdf`) têm histórico de suporte mais maduro em 3.12 do que em releases recentes; evita risco de incompatibilidade descoberto tarde.
 - **Dependências de produção**: `sqlalchemy>=2.0,<3.0` (spec `01_persistencia`) e `pandas>=2.0,<3.0` (adicionada na spec `03_ingestao_e_metricas`, usada em `calculo_metricas.py`). Demais dependências da stack ficam de fora até a spec correspondente ser implementada:
-  - `google-genai` → spec `04_ia_gemini`
+  - `groq` → spec `04_ia_gemini` (nome da spec mantido do desenho original com Gemini)
   - `xhtml2pdf`, `jinja2`, `matplotlib` → spec `05_relatorio_pdf`
   - `watchdog` → spec `07_watcher`
 - **Dependência de dev**: `pytest>=8.0,<9.0`
 - **Estrutura criada**: `src/__init__.py`, `src/persistencia/__init__.py`, `tests/`, `banco/` (`banco/historico.db` é gerado em runtime pelo `create_all`, não é versionado — ver `.gitignore`)
-- **`.env.example`**: já inclui todas as 6 variáveis da stack completa (`GEMINI_API_KEY`, `GEMINI_MODEL`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_DESTINATARIO`, `NOME_NEGOCIO`), mesmo as usadas só em specs futuras — documentar não tem custo de instalação, só de leitura
+- **`.env.example`**: já inclui todas as 6 variáveis da stack completa (`GROQ_API_KEY`, `GROQ_MODEL`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_DESTINATARIO`, `NOME_NEGOCIO`), mesmo as usadas só em specs futuras — documentar não tem custo de instalação, só de leitura
 
 ## Primeiros passos de desenvolvimento
 
-1. Montar a estrutura de pastas e ambiente (`uv`, `pyproject.toml`, `.env.example` com `GEMINI_API_KEY`, `GEMINI_MODEL`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_DESTINATARIO` e `NOME_NEGOCIO`)
+1. Montar a estrutura de pastas e ambiente (`uv`, `pyproject.toml`, `.env.example` com `GROQ_API_KEY`, `GROQ_MODEL`, `SMTP_USER`, `SMTP_PASSWORD`, `EMAIL_DESTINATARIO` e `NOME_NEGOCIO`)
 2. Escrever `ferramentas_dev/gerador_dados_sinteticos.py` e gerar os 4 CSVs de teste (~1 mês), seguindo a convenção de nome `semana_AAAA-MM-DD.csv`
 3. Implementar `leitor_csv.py` + `calculo_metricas.py` (melhor/pior post por Reach, engajamento total, taxa de engajamento por post e semanal), com testes (pytest) usando os CSVs sintéticos, incluindo casos de CSV inválido
 4. Implementar o esquema do banco (`modelos.py`, `repositorio.py`, incluindo as colunas `taxa_engajamento` e `taxa_engajamento_semanal`) e testar inserção/consulta de posts e resumos semanais, incluindo o caso de idempotência (semana já processada)
 5. Implementar `comparacao.py` (variação semana atual vs. anterior de Reach total e Engajamento total, incluindo o caso "primeira semana sem histórico")
-6. Implementar `cliente_gemini.py` + `prompt.py` com structured output e retry com backoff exponencial (3 tentativas: 2s/4s/8s), testando os dois cenários (com/sem comparação) e o caso de falha persistente (mockado)
+6. Implementar `cliente_gemini.py` + `prompt.py` com JSON mode (validado por Pydantic) e retry com backoff exponencial (3 tentativas: 2s/4s/8s), testando os dois cenários (com/sem comparação) e o caso de falha persistente (mockado)
 7. Implementar `grafico.py` (matplotlib) e o template `relatorio.html` (Jinja2), depois `gerador_pdf.py` (xhtml2pdf), salvando sempre em `relatorios/`
 8. Implementar `email_sender.py` (SMTP com anexo, retry com mesmo backoff de 2s/4s/8s), testando com mock de smtplib, incluindo o caso de falha persistente
 9. Implementar `watcher.py` (watchdog) ligando todo o pipeline — debounce de tamanho de arquivo antes de processar, captura de exceção não prevista por arquivo sem derrubar o processo (ver "Resiliência a falha não prevista"), e mover CSV para `dados/processados/` após sucesso — com testes mockando o pipeline
@@ -273,7 +273,7 @@ Decisões tomadas no setup inicial (antes de implementar a spec `01_persistencia
 
 - Spec-first: este arquivo é a referência; qualquer mudança de escopo relevante deve ser refletida aqui antes de codar
 - A IA nunca calcula números — todo cálculo determinístico (totais, variação, identificação de melhor/pior post) é feito em pandas antes de qualquer chamada à API, para economizar custo/token e evitar que a IA "decida" sobre matemática que Python já resolve com certeza
-- Usar structured output da Gemini API (schema forçado), não confiar em instrução textual "responda em JSON"
+- Pedir a resposta da IA em JSON mode e validar com Pydantic: a API da Groq não força o schema, então a validação no código é obrigatória (ver `RespostaIAInvalidaError`)
 - O prompt deve sempre tratar explicitamente os dois cenários: com histórico (calcula variação e possível causa) e sem histórico/primeira semana (`possivel_causa: null`, sem inventar comparação)
 - O CSV sintético deve replicar a "sujeira" real do export do Meta (campos vazios para métricas não aplicáveis ao tipo de post, nomes de coluna como o Meta usa) — autenticidade do dado é parte do valor do projeto
 - Não reaproveitar padrões de projetos anteriores apenas por familiaridade (ex: não forçar ABC/herança aqui só porque foi usado em `combate_de_turno`) — usar o padrão que o problema realmente pede
